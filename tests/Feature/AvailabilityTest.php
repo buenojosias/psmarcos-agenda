@@ -26,13 +26,14 @@ beforeEach(function () {
     $this->availability = app(PlaceAvailabilityAction::class);
 });
 
-function mapReservation(Place $place, string $start = '2026-09-30 14:10:00', string $end = '2026-09-30 15:35:00', EventStatusEnum $status = EventStatusEnum::CONFIRMED, ?Group $group = null): Event
+function mapReservation(Place $place, string $start = '2026-09-30 14:10:00', string $end = '2026-09-30 15:35:00', EventStatusEnum $status = EventStatusEnum::CONFIRMED, ?Group $group = null, bool $isPublic = true): Event
 {
     $event = Event::factory()->create([
         'community_id' => $place->community_id,
         'name'         => 'Encontro confidencial', 'complement' => 'Complemento privado',
         'starts_at'    => $start, 'ends_at' => $end, 'status' => $status,
         'group_id'     => ($group ?? Group::factory()->create(['name' => 'Grupo sigiloso']))->id,
+        'is_public'    => $isPublic,
     ]);
     PlaceReservation::factory()->create([
         'event_id'      => $event->id, 'place_id' => $place->id,
@@ -93,6 +94,46 @@ it('allows details of confirmed events from other groups using the existing poli
     mapComponent($this->community, $this->member)->call('openPeriod', 0, 0)->assertSet('detail.label', $event->name)->assertSee('Ver evento');
 });
 
+it('restricts confirmed private events from other groups in both availability views', function (string $mode) {
+    $event  = mapReservation($this->place, isPublic: false);
+    $params = $mode === 'ambiente' ? ['view' => $mode, 'ambiente' => $this->place->id] : ['view' => $mode];
+
+    $component = mapComponent($this->community, $this->member, $params)
+        ->assertDontSee($event->name)
+        ->assertDontSee('Grupo sigiloso')
+        ->call('openPeriod', 0, 0)
+        ->assertSet('detail.visible', false)
+        ->assertDontSee('Ver evento');
+
+    expect(json_encode([$component->get('rows'), $component->get('detail')]))->not->toContain('event_id', $event->name, 'Grupo sigiloso', 'Complemento privado');
+})->with([
+    'by date'  => 'data',
+    'by space' => 'ambiente',
+]);
+
+it('shows confirmed private event details to members of its organizing group', function () {
+    $group = Group::factory()->create();
+    $this->member->groups()->attach($group);
+    $event = mapReservation($this->place, group: $group, isPublic: false);
+
+    mapComponent($this->community, $this->member)
+        ->assertSee($event->name)
+        ->call('openPeriod', 0, 0)
+        ->assertSet('detail.label', $event->name)
+        ->assertSee('Ver evento');
+});
+
+it('shows confirmed private event details to users with broad event access', function (string $role) {
+    $event = mapReservation($this->place, isPublic: false);
+    $user  = User::factory()->create(['is_active' => true, 'roles' => [$role]]);
+
+    mapComponent($this->community, $user)
+        ->assertSee($event->name)
+        ->call('openPeriod', 0, 0)
+        ->assertSet('detail.label', $event->name)
+        ->assertSee('Ver evento');
+})->with(['secretary', 'pascom', 'cpp', 'priest', 'admin']);
+
 it('sanitizes every restricted status in backend data and Livewire payloads', function (EventStatusEnum $status) {
     $event = mapReservation($this->place, status: $status);
     expect($this->member->can('view', $event))->toBeFalse();
@@ -123,13 +164,25 @@ it('does not expose restricted sources inherited through the hierarchy', functio
     expect(json_encode($row))->not->toContain('event_id', 'Grupo sigiloso', 'Sala interna', 'Encontro confidencial');
 });
 
-it('removes event details if membership is revoked between Livewire requests', function () {
+it('removes event details if membership is revoked between Livewire requests', function (EventStatusEnum $status) {
     $group = Group::factory()->create();
     $this->member->groups()->attach($group);
-    $event     = mapReservation($this->place, status: EventStatusEnum::PENDING, group: $group);
+    $event     = mapReservation($this->place, status: $status, group: $group, isPublic: false);
     $component = mapComponent($this->community, $this->member)->assertSee($event->name);
     $this->member->groups()->detach($group);
     $component->call('openPeriod', 0, 0)->assertSet('detail.visible', false)->assertDontSee($event->name);
+    expect(json_encode($component->get('rows')))->not->toContain('event_id', $event->name);
+})->with([EventStatusEnum::PENDING, EventStatusEnum::CONFIRMED]);
+
+it('removes confirmed event details when the event becomes private between Livewire requests', function () {
+    $event     = mapReservation($this->place);
+    $component = mapComponent($this->community, $this->member)->assertSee($event->name);
+    $event->update(['is_public' => false]);
+
+    $component->call('openPeriod', 0, 0)
+        ->assertSet('detail.visible', false)
+        ->assertDontSee($event->name);
+
     expect(json_encode($component->get('rows')))->not->toContain('event_id', $event->name);
 });
 
@@ -243,7 +296,7 @@ it('renders the authenticated route and empty community state', function () {
 });
 
 it('never serializes restricted event details in the full initial HTTP response', function () {
-    $event    = mapReservation($this->place, status: EventStatusEnum::PENDING);
+    $event    = mapReservation($this->place, isPublic: false);
     $response = $this->actingAs($this->member)->get(route('availability.index', ['comunidade' => $this->community->id, 'data' => '2026-09-30']))->assertOk();
     expect($response->getContent())->not->toContain($event->name, 'Grupo sigiloso', 'Complemento privado');
 });

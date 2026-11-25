@@ -17,6 +17,7 @@ use Livewire\Attributes\Computed;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Gate;
 use App\Actions\PlaceAvailabilityAction;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Database\Eloquent\Collection;
 
@@ -68,27 +69,7 @@ class Index extends Component
     public function hydrate(): void
     {
         $this->detail = null;
-        $sources      = collect($this->rows)->flatMap(fn (array $row): array => $row['periods'])
-            ->flatMap(fn (array $period): array => $period['details'] ?? []);
-        $ids            = $sources->pluck('event_id')->filter()->unique();
-        $massIds        = $sources->pluck('mass_id')->filter()->unique();
-        $visibleIds     = Event::query()->visibleTo(auth()->user())->whereKey($ids)->pluck('id')->all();
-        $visibleMassIds = Mass::query()->visibleTo(auth()->user())->whereKey($massIds)->pluck('id')->all();
-
-        foreach ($this->rows as &$row) {
-            foreach ($row['periods'] as &$period) {
-                foreach ($period['details'] ?? [] as $source) {
-                    if ((isset($source['event_id']) && ! in_array($source['event_id'], $visibleIds, true))
-                        || (isset($source['mass_id']) && ! in_array($source['mass_id'], $visibleMassIds, true))) {
-                        $period = ['start' => $period['start'], 'end' => $period['end'], 'visible' => false, 'label' => 'Horário indisponível', 'type' => 'restricted'];
-
-                        break;
-                    }
-                }
-            }
-            unset($period);
-        }
-        unset($row);
+        $this->rows   = $this->sanitizeRows($this->rows);
     }
 
     /** @return Collection<int, Community> */
@@ -146,7 +127,7 @@ class Index extends Component
         }
         $place      = $this->places->firstWhere('id', $this->placeId);
         $start      = CarbonImmutable::parse($this->date)->addDays(count($this->rows))->toDateString();
-        $this->rows = array_merge($this->rows, $this->availability->forPlace($place, $start, 14, auth()->user()));
+        $this->rows = array_merge($this->rows, $this->sanitizeRows($this->availability->forPlace($place, $start, 14, auth()->user())));
     }
 
     public function openPeriod(int $rowIndex, int $periodIndex): void
@@ -166,6 +147,7 @@ class Index extends Component
         $fresh = $this->mode === 'data'
             ? collect($this->dateRows())->firstWhere('place_id', $place->id)
             : $this->availability->forPlace($place, $row['date'], 1, auth()->user())[0];
+        $fresh  = $this->sanitizeRows([$fresh])[0];
         $period = collect($fresh['periods'])->first(fn (array $candidate): bool => $candidate['start'] <= $period['start'] && $candidate['end'] > $period['start']);
 
         if ($period === null) {
@@ -180,6 +162,43 @@ class Index extends Component
     public function render(): View
     {
         return view('livewire.availability.index');
+    }
+
+    /** @param list<array<string, mixed>> $rows @return list<array<string, mixed>> */
+    private function sanitizeRows(array $rows): array
+    {
+        $user    = auth()->user();
+        $sources = collect($rows)->flatMap(fn (array $row): array => $row['periods'])
+            ->flatMap(fn (array $period): array => $period['details'] ?? []);
+        $ids           = $sources->pluck('event_id')->filter()->unique();
+        $massIds       = $sources->pluck('mass_id')->filter()->unique();
+        $visibleEvents = Event::query()->visibleTo($user)->whereKey($ids);
+
+        if ($user->isMemberOnly()) {
+            $visibleEvents->where(fn (Builder $query): Builder => $query
+                ->where('is_public', true)
+                ->orWhere(fn (Builder $query): Builder => $query->fromUserGroups($user)));
+        }
+
+        $visibleIds     = $visibleEvents->pluck('id')->all();
+        $visibleMassIds = Mass::query()->visibleTo($user)->whereKey($massIds)->pluck('id')->all();
+
+        foreach ($rows as &$row) {
+            foreach ($row['periods'] as &$period) {
+                foreach ($period['details'] ?? [] as $source) {
+                    if ((isset($source['event_id']) && ! in_array($source['event_id'], $visibleIds, true))
+                        || (isset($source['mass_id']) && ! in_array($source['mass_id'], $visibleMassIds, true))) {
+                        $period = ['start' => $period['start'], 'end' => $period['end'], 'visible' => false, 'label' => 'Horário indisponível', 'type' => 'restricted'];
+
+                        break;
+                    }
+                }
+            }
+            unset($period);
+        }
+        unset($row);
+
+        return $rows;
     }
 
     private function normalizeState(): void
@@ -213,6 +232,7 @@ class Index extends Component
                 $this->rows = $this->availability->forPlace($this->places->firstWhere('id', $this->placeId), $this->date, 14, auth()->user());
             }
         }
+        $this->rows = $this->sanitizeRows($this->rows);
         $this->dispatch('availability-reset');
     }
 
