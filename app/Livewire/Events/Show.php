@@ -9,7 +9,9 @@ use Livewire\Component;
 use App\Enums\UserRoleEnum;
 use App\Enums\EventStatusEnum;
 use App\Livewire\Traits\Alert;
+use App\Actions\EventLogAction;
 use App\Models\PlaceReservation;
+use App\Enums\EventLogActionEnum;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Gate;
@@ -61,6 +63,49 @@ class Show extends Component
         $this->redirectRoute('events.index');
     }
 
+    public function confirmCancel(): void
+    {
+        $event = Event::query()->findOrFail($this->event->id);
+        Gate::authorize('update', $event);
+        abort_unless(in_array($event->status, [EventStatusEnum::CONFIRMED, EventStatusEnum::RESCHEDULED], true), 403);
+
+        $this->question('Deseja cancelar o evento '.$event->name.'?', 'Cancelar evento')
+            ->confirm('Cancelar evento', 'cancel')
+            ->cancel('Voltar')
+            ->send();
+    }
+
+    public function cancel(EventLogAction $eventLogAction): void
+    {
+        $user = user();
+        abort_if($user === null, 401);
+
+        $this->event = DB::transaction(function () use ($eventLogAction, $user): Event {
+            $event = Event::query()->lockForUpdate()->findOrFail($this->event->id);
+            Gate::authorize('update', $event);
+            abort_unless(in_array($event->status, [EventStatusEnum::CONFIRMED, EventStatusEnum::RESCHEDULED], true), 403);
+
+            $fromStatus = $event->status;
+            $event->reservations()->delete();
+            $event->update([
+                'status'                 => EventStatusEnum::CANCELED,
+                'reservation_hold_until' => null,
+            ]);
+
+            $eventLogAction->handle(
+                $event,
+                EventLogActionEnum::CANCELED,
+                $user,
+                fromStatus: $fromStatus,
+                toStatus: EventStatusEnum::CANCELED,
+            );
+
+            return $event;
+        });
+
+        $this->success('Evento cancelado com sucesso.', 'Concluído');
+    }
+
     public function render(): View
     {
         $this->authorizeView();
@@ -78,7 +123,7 @@ class Show extends Component
 
         return view('livewire.events.show', [
             'canAudit'           => Gate::allows('audit', $this->event),
-            'canManage'          => Gate::allows('manage', $this->event),
+            'canCancel'          => $canUpdate && in_array($this->event->status, [EventStatusEnum::CONFIRMED, EventStatusEnum::RESCHEDULED], true),
             'canUpdate'          => $canUpdate,
             'canDelete'          => $canUpdate && in_array($this->event->status, [EventStatusEnum::PENDING, EventStatusEnum::REFUSED], true),
             'canViewNotes'       => $this->canAccessNotes($canUpdate),

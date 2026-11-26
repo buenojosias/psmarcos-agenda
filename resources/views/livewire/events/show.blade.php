@@ -137,11 +137,11 @@
                 @if ($canAudit)
                     <x-button text="Auditoria" icon="tabler.eye" :href="route('events.audit', $event)" outline />
                 @endif
-                @if ($canDelete)
-                    <x-button text="Excluir evento" color="red" icon="tabler.trash" wire:click="confirmDelete" loading="confirmDelete" outline />
+                @if ($canCancel)
+                    <x-button text="Cancelar" color="red" icon="tabler.circle-x" wire:click="confirmCancel" loading="confirmCancel" outline />
                 @endif
-                @if ($canManage)
-                    <x-button text="Cancelar" color="red" icon="tabler.circle-x" disabled />
+                @if ($canDelete)
+                    <x-button text="Excluir" color="red" icon="tabler.trash" wire:click="confirmDelete" loading="confirmDelete" outline />
                 @endif
             </x-button.group>
         </div>
