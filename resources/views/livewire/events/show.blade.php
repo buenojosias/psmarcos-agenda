@@ -21,7 +21,7 @@
                 </x-slot:header>
                 <dl class="grid gap-4 sm:grid-cols-2">
                     <x-detail label="Nome" :value="$event->name" />
-                    <x-detail label="Complemento" :value="$event->detail?->subtitle ?? '—'" />
+                    <x-detail label="Complemento" :value="$event->complement ?? '—'" />
                     <x-detail label="Tipo" :value="$event->type->label()" />
                     <x-detail label="Local">
                         @if ($event->is_external)
@@ -91,11 +91,11 @@
                         ['index' => 'reserved_to', 'label' => 'Fim da reserva', 'sortable' => false],
                     ]" :rows="$reservations" highlight compact empty="Nenhuma reserva de ambiente para este evento.">
                         @interact('column_place', $row)
-                            <p class="inline-flex items-center gap-2 font-medium">
+                            <p class="inline-flex items-center gap-2">
                                 @if ($row->is_primary)
                                     <x-tooltip icon="tabler.star" color="amber" xs text="Ambiente principal" />
                                 @endif
-                                <span>
+                                <span class="{{ $row->is_primary ? 'font-medium' : 'font-normal' }}">
                                     @if ($row->place?->main)
                                         {{ $row->place->main->name }}: {{ $row->place->name }}
                                     @else
@@ -136,6 +136,9 @@
                 @endif
                 @if ($canAudit)
                     <x-button text="Auditoria" icon="tabler.eye" :href="route('events.audit', $event)" outline />
+                @endif
+                @if ($canDelete)
+                    <x-button text="Excluir evento" color="red" icon="tabler.trash" wire:click="confirmDelete" loading="confirmDelete" outline />
                 @endif
                 @if ($canManage)
                     <x-button text="Cancelar" color="red" icon="tabler.circle-x" disabled />

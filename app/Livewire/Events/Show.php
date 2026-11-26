@@ -7,12 +7,17 @@ namespace App\Livewire\Events;
 use App\Models\Event;
 use Livewire\Component;
 use App\Enums\UserRoleEnum;
+use App\Enums\EventStatusEnum;
+use App\Livewire\Traits\Alert;
 use App\Models\PlaceReservation;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Gate;
 
 class Show extends Component
 {
+    use Alert;
+
     public Event $event;
 
     public bool $showNotes = false;
@@ -28,6 +33,32 @@ class Show extends Component
         abort_unless($this->canAccessNotes(), 403);
 
         $this->showNotes = true;
+    }
+
+    public function confirmDelete(): void
+    {
+        $event = Event::query()->findOrFail($this->event->id);
+        Gate::authorize('update', $event);
+        abort_unless(in_array($event->status, [EventStatusEnum::PENDING, EventStatusEnum::REFUSED], true), 403);
+
+        $this->question('Deseja excluir o evento '.$event->name.'? Esta ação não pode ser desfeita.', 'Excluir evento')
+            ->confirm('Excluir', 'delete')
+            ->cancel('Cancelar')
+            ->send();
+    }
+
+    public function delete(): void
+    {
+        DB::transaction(function (): void {
+            $event = Event::query()->lockForUpdate()->findOrFail($this->event->id);
+            Gate::authorize('update', $event);
+            abort_unless(in_array($event->status, [EventStatusEnum::PENDING, EventStatusEnum::REFUSED], true), 403);
+
+            $event->reservations()->delete();
+            $event->delete();
+        });
+
+        $this->redirectRoute('events.index');
     }
 
     public function render(): View
@@ -49,6 +80,7 @@ class Show extends Component
             'canAudit'           => Gate::allows('audit', $this->event),
             'canManage'          => Gate::allows('manage', $this->event),
             'canUpdate'          => $canUpdate,
+            'canDelete'          => $canUpdate && in_array($this->event->status, [EventStatusEnum::PENDING, EventStatusEnum::REFUSED], true),
             'canViewNotes'       => $this->canAccessNotes($canUpdate),
             'canReview'          => Gate::allows('review', $this->event),
             'primaryReservation' => $reservations?->firstWhere('is_primary', true),
