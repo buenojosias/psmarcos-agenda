@@ -266,6 +266,58 @@ it('approves a reviewable event', function () {
     expect($event->refresh()->status)->toBe(EventStatusEnum::CONFIRMED);
 });
 
+it('shows approval scopes only for a recurring event', function () {
+    $user      = User::factory()->create(['roles' => ['admin']]);
+    $single    = Event::factory()->create(['status' => EventStatusEnum::PENDING]);
+    $recurring = Event::factory()->create(['status' => EventStatusEnum::PENDING, 'recurrence_code' => 'series-a']);
+
+    Livewire::actingAs($user)->test(ReviewActions::class, ['event' => $single])
+        ->assertSee('Aprovar')->assertDontSee('Esta ocorrência');
+    Livewire::actingAs($user)->test(ReviewActions::class, ['event' => $recurring])
+        ->assertSee('Esta ocorrência')->assertSee('Todas as ocorrências')->assertSee('Desta ocorrência em diante');
+});
+
+it('approves just the selected recurring occurrence through the review menu', function () {
+    $user     = User::factory()->create(['roles' => ['admin']]);
+    $selected = Event::factory()->create(['status' => EventStatusEnum::PENDING, 'recurrence_code' => 'series-a']);
+    $other    = Event::factory()->create(['status' => EventStatusEnum::PENDING, 'recurrence_code' => 'series-a']);
+
+    Livewire::actingAs($user)->test(ReviewActions::class, ['event' => $selected])
+        ->call('approve')->assertDispatched('event-reviewed');
+
+    expect($selected->refresh()->status)->toBe(EventStatusEnum::CONFIRMED)
+        ->and($other->refresh()->status)->toBe(EventStatusEnum::PENDING);
+    $this->assertDatabaseCount('event_logs', 1);
+});
+
+it('approves the recurrence through the review menu', function () {
+    $user     = User::factory()->create(['roles' => ['admin']]);
+    $selected = Event::factory()->create(['status' => EventStatusEnum::PENDING, 'recurrence_code' => 'series-a']);
+    $other    = Event::factory()->create(['status' => EventStatusEnum::PENDING, 'recurrence_code' => 'series-a']);
+
+    Livewire::actingAs($user)->test(ReviewActions::class, ['event' => $selected])
+        ->call('approveAll')->assertDispatched('event-reviewed');
+
+    expect($selected->refresh()->status)->toBe(EventStatusEnum::CONFIRMED)
+        ->and($other->refresh()->status)->toBe(EventStatusEnum::CONFIRMED);
+    $this->assertDatabaseCount('event_logs', 2);
+});
+
+it('approves later occurrences through the review menu', function () {
+    $user      = User::factory()->create(['roles' => ['admin']]);
+    $previous  = Event::factory()->create(['status' => EventStatusEnum::PENDING, 'recurrence_code' => 'series-a', 'starts_at' => '2026-10-01 10:00:00']);
+    $selected  = Event::factory()->create(['status' => EventStatusEnum::PENDING, 'recurrence_code' => 'series-a', 'starts_at' => '2026-10-02 10:00:00']);
+    $following = Event::factory()->create(['status' => EventStatusEnum::PENDING, 'recurrence_code' => 'series-a', 'starts_at' => '2026-10-03 10:00:00']);
+
+    Livewire::actingAs($user)->test(ReviewActions::class, ['event' => $selected])
+        ->call('approveFollowing')->assertDispatched('event-reviewed');
+
+    expect($previous->refresh()->status)->toBe(EventStatusEnum::PENDING)
+        ->and($selected->refresh()->status)->toBe(EventStatusEnum::CONFIRMED)
+        ->and($following->refresh()->status)->toBe(EventStatusEnum::CONFIRMED);
+    $this->assertDatabaseCount('event_logs', 2);
+});
+
 it('refuses a reviewable event and closes the modal', function () {
     $event = Event::factory()->create(['status' => EventStatusEnum::PENDING]);
     $user  = User::factory()->create(['roles' => ['admin']]);

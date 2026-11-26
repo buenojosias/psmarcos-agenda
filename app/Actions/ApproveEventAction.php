@@ -39,4 +39,37 @@ class ApproveEventAction
             return $event;
         });
     }
+
+    public function handleRecurring(Event $event, User $user, bool $fromCurrentOccurrence = false): Event
+    {
+        return DB::transaction(function () use ($event, $user, $fromCurrentOccurrence): Event {
+            $event = Event::query()->lockForUpdate()->findOrFail($event->id);
+
+            Gate::forUser($user)->authorize('review', $event);
+            abort_if($event->recurrence_code === null, 422);
+
+            $occurrences = Event::query()
+                ->where('recurrence_code', $event->recurrence_code)
+                ->where('status', EventStatusEnum::PENDING)
+                ->when($fromCurrentOccurrence, fn ($query) => $query->whereDate('starts_at', '>=', $event->starts_at->toDateString()))
+                ->lockForUpdate();
+
+            foreach ($occurrences->lazyById() as $occurrence) {
+                $occurrence->update([
+                    'status'                 => EventStatusEnum::CONFIRMED,
+                    'reservation_hold_until' => null,
+                ]);
+
+                $this->eventLog->handle(
+                    $occurrence,
+                    EventLogActionEnum::APPROVED,
+                    $user,
+                    fromStatus: EventStatusEnum::PENDING,
+                    toStatus: EventStatusEnum::CONFIRMED,
+                );
+            }
+
+            return $event->refresh();
+        });
+    }
 }

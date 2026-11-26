@@ -40,6 +40,16 @@ class ReviewActions extends Component
         $this->dispatch('event-reviewed');
     }
 
+    public function approveAll(ApproveEventAction $approveEvent): void
+    {
+        $this->approveRecurring($approveEvent);
+    }
+
+    public function approveFollowing(ApproveEventAction $approveEvent): void
+    {
+        $this->approveRecurring($approveEvent, true);
+    }
+
     public function openRefuseModal(): void
     {
         $this->resetValidation();
@@ -69,5 +79,19 @@ class ReviewActions extends Component
     public function render(): View
     {
         return view('livewire.events.review-actions');
+    }
+
+    private function approveRecurring(ApproveEventAction $approveEvent, bool $fromCurrentOccurrence = false): void
+    {
+        $user = user();
+        abort_if($user === null, 401);
+
+        $this->event = $approveEvent->handleRecurring($this->event, $user, $fromCurrentOccurrence);
+
+        $this->toast()
+            ->success('Ocorrências aprovadas', 'As ocorrências pendentes foram aprovadas com sucesso.')
+            ->send();
+
+        $this->dispatch('event-reviewed');
     }
 }
