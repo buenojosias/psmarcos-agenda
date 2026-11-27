@@ -77,6 +77,10 @@ class Single extends Component
     /** @var list<int> */
     public array $place_ids = [];
 
+    /** @var list<int> */
+    #[Locked]
+    public array $placeSelectionOrder = [];
+
     /** @var array<int, array{before: float|int|string, after: float|int|string}> */
     public array $place_hours = [];
 
@@ -171,9 +175,10 @@ class Single extends Component
 
     public function updatedCommunityId(): void
     {
-        $this->place_ids      = [];
-        $this->place_hours    = [];
-        $this->draftValidated = false;
+        $this->place_ids           = [];
+        $this->placeSelectionOrder = [];
+        $this->place_hours         = [];
+        $this->draftValidated      = false;
     }
 
     public function updatedConfirmImmediately(bool $value): void
@@ -195,7 +200,13 @@ class Single extends Component
             ->map(fn (int $id): int => $id)
             ->all();
 
-        $this->place_ids   = $requestedIds->filter(fn (int $id): bool => in_array($id, $availableIds, true))->all();
+        $selectedIds               = $requestedIds->filter(fn (int $id): bool => in_array($id, $availableIds, true));
+        $this->placeSelectionOrder = collect($this->placeSelectionOrder)
+            ->filter(fn (int $id): bool => $selectedIds->contains($id))
+            ->merge($selectedIds->reject(fn (int $id): bool => in_array($id, $this->placeSelectionOrder, true)))
+            ->values()
+            ->all();
+        $this->place_ids   = $this->placeSelectionOrder;
         $this->place_hours = collect($this->place_ids)->mapWithKeys(fn (int $id): array => [$id => [
             'before' => $this->place_hours[$id]['before'] ?? 0,
             'after'  => $this->place_hours[$id]['after'] ?? 0,
@@ -284,8 +295,9 @@ class Single extends Component
             return;
         }
 
-        $this->place_ids   = $remainingPlaceIds;
-        $this->place_hours = collect($remainingPlaceIds)->mapWithKeys(fn (int $id): array => [
+        $this->place_ids           = $remainingPlaceIds;
+        $this->placeSelectionOrder = $remainingPlaceIds;
+        $this->place_hours         = collect($remainingPlaceIds)->mapWithKeys(fn (int $id): array => [
             $id => $this->place_hours[$id] ?? ['before' => 0, 'after' => 0],
         ])->all();
         $this->placeConflicts = [];

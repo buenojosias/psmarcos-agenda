@@ -646,6 +646,26 @@ it('persists the validated recurring series and redirects to the event list', fu
     $this->assertDatabaseCount('event_logs', 2);
 });
 
+it('keeps the first selected place primary when creating multiple date events', function () {
+    $user  = User::factory()->create(['roles' => ['admin'], 'is_active' => true]);
+    $group = Group::factory()->create();
+    $data  = recurringEventData($group);
+    $first = Community::findOrFail($data['community_id'])->places()->findOrFail($data['place_ids'][0]);
+    $first->update(['name' => 'Zebra']);
+    $alphabeticalFirst = $first->community->places()->create(['name' => 'Alfa']);
+
+    Livewire::actingAs($user)->test(Multiple::class)
+        ->set($data)
+        ->set('place_ids', [$alphabeticalFirst->id, $first->id])
+        ->assertSet('place_ids', [$first->id, $alphabeticalFirst->id])
+        ->call('validateDraft')
+        ->call('save')
+        ->assertRedirect(route('events.index'));
+
+    expect(Event::query()->get()->map(fn (Event $event): int => $event->reservations()->where('is_primary', true)->sole()->place_id)->all())
+        ->toBe([$first->id, $first->id]);
+});
+
 it('reopens recurring conflicts without partial persistence when availability changes before saving', function () {
     $this->travelTo('2026-09-21 10:00:00');
 
@@ -982,6 +1002,24 @@ it('persists a validated occasional event and redirects to its page', function (
         ->and($event->reservations)->toHaveCount(1)
         ->and($event->reservations->sole()->is_primary)->toBeTrue()
         ->and($event->logs->sole()->action)->toBe(EventLogActionEnum::CREATED);
+});
+
+it('keeps the first selected place primary when creating a single date event', function () {
+    $user  = User::factory()->create(['roles' => ['admin'], 'is_active' => true]);
+    $group = Group::factory()->create();
+    $data  = occasionalEventData($group);
+    $first = Community::findOrFail($data['community_id'])->places()->findOrFail($data['place_ids'][0]);
+    $first->update(['name' => 'Zebra']);
+    $alphabeticalFirst = $first->community->places()->create(['name' => 'Alfa']);
+
+    Livewire::actingAs($user)->test(Single::class)
+        ->set($data)
+        ->set('place_ids', [$alphabeticalFirst->id, $first->id])
+        ->assertSet('place_ids', [$first->id, $alphabeticalFirst->id])
+        ->call('validateDraft')
+        ->call('save');
+
+    expect(Event::query()->sole()->reservations()->where('is_primary', true)->sole()->place_id)->toBe($first->id);
 });
 
 it('reopens the conflict slide without persisting when final availability changes', function () {

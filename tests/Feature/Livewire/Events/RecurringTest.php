@@ -65,6 +65,25 @@ it('generates and saves the weekly occurrences in the selected period', function
     $this->assertDatabaseCount('place_reservations', 3);
 });
 
+it('keeps the first selected place primary in every recurring event', function () {
+    $user  = User::factory()->create(['roles' => ['admin'], 'is_active' => true]);
+    $data  = recurringRegistrationData();
+    $first = Community::findOrFail($data['community_id'])->places()->findOrFail($data['place_ids'][0]);
+    $first->update(['name' => 'Zebra']);
+    $alphabeticalFirst = $first->community->places()->create(['name' => 'Alfa']);
+
+    Livewire::actingAs($user)->test(Recurring::class)
+        ->set($data)
+        ->set('place_ids', [$alphabeticalFirst->id, $first->id])
+        ->assertSet('place_ids', [$first->id, $alphabeticalFirst->id])
+        ->call('validateDraft')
+        ->call('save')
+        ->assertRedirect(route('events.index'));
+
+    expect(Event::query()->get()->map(fn (Event $event): int => $event->reservations()->where('is_primary', true)->sole()->place_id)->all())
+        ->toBe([$first->id, $first->id, $first->id]);
+});
+
 it('requires a monthly position and rejects a period without future occurrences', function () {
     $user = User::factory()->create(['roles' => ['admin'], 'is_active' => true]);
     $data = recurringRegistrationData();
