@@ -152,6 +152,23 @@ it('shows an edit link to a user who can update the event', function () {
         ->assertDontSee('Aprovar')->assertDontSee('Não aprovar');
 });
 
+it('shows the occurrences button above edit only for recurring events', function () {
+    $user      = User::factory()->create(['roles' => ['admin']]);
+    $recurring = Event::factory()->create(['recurrence_code' => 'series-a']);
+    $single    = Event::factory()->create();
+
+    $html = Livewire::actingAs($user)->test(Show::class, ['event' => $recurring])
+        ->assertSee('Ver mais ocorrências')
+        ->assertSee('event-occurrences-slide', false)
+        ->html();
+
+    expect(mb_strpos($html, 'Ver mais ocorrências'))->toBeLessThan(mb_strpos($html, 'Editar'));
+
+    Livewire::actingAs($user)->test(Show::class, ['event' => $single])
+        ->assertDontSee('Ver mais ocorrências')
+        ->assertDontSee('event-occurrences-slide', false);
+});
+
 it('shows the audit button with its link to an authorized user', function () {
     $user  = User::factory()->create(['roles' => ['admin'], 'is_active' => true]);
     $event = Event::factory()->create(['status' => EventStatusEnum::CONFIRMED]);

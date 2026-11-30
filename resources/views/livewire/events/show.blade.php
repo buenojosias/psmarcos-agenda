@@ -126,6 +126,9 @@
             @if (Gate::allows('review', $event))
                 <livewire:events.review-actions :event="$event" @event-reviewed="$refresh" />
             @endif
+            @if ($event->recurrence_code !== null)
+                <livewire:events.occurrences :event="$event" />
+            @endif
             <x-button.group vertical class="w-full">
                 @if ($canUpdate)
                     <x-button text="Editar" icon="tabler.edit" :href="route('events.edit', $event)" outline />
