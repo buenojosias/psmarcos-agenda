@@ -83,9 +83,9 @@
                     @endforeach
                 </ul>
                 @if ($availableDatesCount === 0)
-                    <p class="mt-3 font-medium">Todas as datas são conflitantes. Nenhuma reserva foi salva.</p>
+                    <p class="mt-3 font-medium">Todas as datas são conflitantes. Nenhuma reserva foi {{ $editingReservationId === null ? 'salva' : 'alterada' }}.</p>
                 @else
-                    <p class="mt-3">Nenhuma reserva foi salva. Você pode salvar apenas as datas sem conflito.</p>
+                    <p class="mt-3">Nenhuma reserva foi {{ $editingReservationId === null ? 'salva' : 'alterada' }}. Você pode {{ $editingReservationId === null ? 'salvar' : 'alterar' }} apenas as datas sem conflito.</p>
                 @endif
             </div>
         @endif
@@ -93,9 +93,10 @@
         <x-slot:footer>
             <x-button text="Cancelar" flat wire:click="$set('reservationModal', false)" />
             @if ($conflictingDates !== [] && $availableDatesCount > 0 && $pendingReservationScope !== null)
-                <x-button text="Salvar datas não conflitantes" wire:click="saveNonConflictingReservations" loading="saveNonConflictingReservations" />
+                <x-button :text="$editingReservationId === null ? 'Salvar datas não conflitantes' : 'Alterar datas não conflitantes'"
+                          wire:click="saveNonConflictingReservations" loading="saveNonConflictingReservations" />
             @endif
-            @if (! $isRecurring || $editingReservationId !== null)
+            @if (! $isRecurring)
                 <x-button submit form="event-reservation-form" text="Salvar reserva" loading="saveReservation" />
             @else
                 <x-dropdown position="top-end">

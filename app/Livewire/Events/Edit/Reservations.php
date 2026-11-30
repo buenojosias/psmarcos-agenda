@@ -118,25 +118,28 @@ class Reservations extends Component
 
     public function saveReservationAll(
         CreateEventReservationAction $createReservation,
+        UpdateEventReservationAction $updateReservation,
         CheckPlaceAvailabilityAction $checkAvailability,
     ): void {
-        $this->saveRecurringReservations($createReservation, $checkAvailability, 'all');
+        $this->saveRecurringReservations($createReservation, $updateReservation, $checkAvailability, 'all');
     }
 
     public function saveReservationFollowing(
         CreateEventReservationAction $createReservation,
+        UpdateEventReservationAction $updateReservation,
         CheckPlaceAvailabilityAction $checkAvailability,
     ): void {
-        $this->saveRecurringReservations($createReservation, $checkAvailability, 'following');
+        $this->saveRecurringReservations($createReservation, $updateReservation, $checkAvailability, 'following');
     }
 
     public function saveNonConflictingReservations(
         CreateEventReservationAction $createReservation,
+        UpdateEventReservationAction $updateReservation,
         CheckPlaceAvailabilityAction $checkAvailability,
     ): void {
         abort_unless(in_array($this->pendingReservationScope, ['all', 'following'], true), 422);
 
-        $this->saveRecurringReservations($createReservation, $checkAvailability, $this->pendingReservationScope, true);
+        $this->saveRecurringReservations($createReservation, $updateReservation, $checkAvailability, $this->pendingReservationScope, true);
     }
 
     public function confirmDeleteReservation(int $reservationId): void
@@ -371,6 +374,7 @@ class Reservations extends Component
 
     private function saveRecurringReservations(
         CreateEventReservationAction $createReservation,
+        UpdateEventReservationAction $updateReservation,
         CheckPlaceAvailabilityAction $checkAvailability,
         string $scope,
         bool $saveNonConflicting = false,
@@ -380,11 +384,16 @@ class Reservations extends Component
         abort_if($user === null, 401);
 
         /** @var array{conflicts: list<array{event_id: int, label: string}>, available: int, saved: int} $result */
-        $result = DB::transaction(function () use ($createReservation, $checkAvailability, $validated, $user, $scope, $saveNonConflicting): array {
+        $result = DB::transaction(function () use ($createReservation, $updateReservation, $checkAvailability, $validated, $user, $scope, $saveNonConflicting): array {
             $event = Event::query()->lockForUpdate()->findOrFail($this->event->id);
             Gate::authorize('update', $event);
-            abort_if($event->recurrence_code === null || $this->editingReservationId !== null, 422);
+            abort_if($event->recurrence_code === null, 422);
             abort_if($event->status === EventStatusEnum::CANCELED || $event->is_external, 403);
+
+            $selectedReservation = $this->editingReservationId === null ? null : PlaceReservation::query()
+                ->where('event_id', $event->id)
+                ->lockForUpdate()
+                ->findOrFail($this->editingReservationId);
 
             $place        = Place::query()->findOrFail($validated['place_id']);
             $places       = new Collection([$place]);
@@ -407,6 +416,32 @@ class Reservations extends Component
                 Gate::forUser($user)->authorize('update', $occurrence);
                 abort_if($occurrence->status === EventStatusEnum::CANCELED || $occurrence->is_external, 403);
 
+                $reservation = null;
+
+                if ($selectedReservation !== null) {
+                    if ($occurrence->id === $event->id) {
+                        $reservation = $selectedReservation;
+                    } else {
+                        $matchingReservations = PlaceReservation::query()
+                            ->where('event_id', $occurrence->id)
+                            ->where('place_id', $selectedReservation->place_id)
+                            ->lockForUpdate()
+                            ->get();
+
+                        if ($matchingReservations->isEmpty()) {
+                            continue;
+                        }
+
+                        if ($matchingReservations->count() > 1) {
+                            throw ValidationException::withMessages([
+                                'reservation' => 'Há mais de uma reserva deste ambiente em '.$occurrence->starts_at->format('d/m/Y').'. Edite essa ocorrência separadamente.',
+                            ]);
+                        }
+
+                        $reservation = $matchingReservations->first();
+                    }
+                }
+
                 $occurrenceDate = CarbonImmutable::instance($occurrence->starts_at)->startOfDay();
                 $startsAt       = $occurrenceDate->addDays($startDays)
                     ->setTime($reservedFrom->hour, $reservedFrom->minute, $reservedFrom->second);
@@ -418,7 +453,11 @@ class Reservations extends Component
                         && $endsAt->gt($reservation['starts_at']),
                 );
 
-                if ($overlapsPlannedReservation || $checkAvailability->handle($startsAt, $endsAt, $places, $placeHours) !== []) {
+                $doesNotCoverEvent = $reservation?->is_primary
+                    && ($startsAt->gt($occurrence->starts_at) || $endsAt->lt($occurrence->ends_at));
+
+                if ($doesNotCoverEvent || $overlapsPlannedReservation
+                    || $checkAvailability->handle($startsAt, $endsAt, $places, $placeHours, $reservation === null ? [] : [$reservation->id]) !== []) {
                     $conflicts[] = [
                         'event_id' => $occurrence->id,
                         'label'    => $occurrence->starts_at->format('d/m/Y H:i'),
@@ -428,9 +467,10 @@ class Reservations extends Component
                 }
 
                 $available[] = [
-                    'event'     => $occurrence,
-                    'starts_at' => $startsAt,
-                    'ends_at'   => $endsAt,
+                    'event'       => $occurrence,
+                    'reservation' => $reservation,
+                    'starts_at'   => $startsAt,
+                    'ends_at'     => $endsAt,
                 ];
             }
 
@@ -438,11 +478,17 @@ class Reservations extends Component
 
             if ($conflicts === [] || $saveNonConflicting) {
                 foreach ($available as $reservation) {
-                    $createReservation->handle($reservation['event'], [
+                    $data = [
                         'place_id'      => $place->id,
                         'reserved_from' => $reservation['starts_at']->format('Y-m-d H:i:s'),
                         'reserved_to'   => $reservation['ends_at']->format('Y-m-d H:i:s'),
-                    ], $user);
+                    ];
+
+                    if ($reservation['reservation'] === null) {
+                        $createReservation->handle($reservation['event'], $data, $user);
+                    } else {
+                        $updateReservation->handle($reservation['event'], $reservation['reservation'], $data, $user);
+                    }
 
                     $saved++;
                 }
@@ -469,11 +515,17 @@ class Reservations extends Component
             return;
         }
 
+        $wasEditing             = $this->editingReservationId !== null;
         $this->reservationModal = false;
         $this->resetReservationForm();
-        $this->toast()->success('Reservas salvas', $result['conflicts'] === []
-            ? 'O ambiente foi adicionado às ocorrências selecionadas.'
-            : 'O ambiente foi adicionado às datas disponíveis; as datas conflitantes ficaram de fora.')->send();
+        $message = $wasEditing
+            ? ($result['conflicts'] === []
+                ? 'O ambiente foi atualizado nas ocorrências selecionadas.'
+                : 'O ambiente foi atualizado nas datas disponíveis; as datas conflitantes ficaram inalteradas.')
+            : ($result['conflicts'] === []
+                ? 'O ambiente foi adicionado às ocorrências selecionadas.'
+                : 'O ambiente foi adicionado às datas disponíveis; as datas conflitantes ficaram de fora.');
+        $this->toast()->success('Reservas salvas', $message)->send();
     }
 
     private function resetReservationForm(): void
