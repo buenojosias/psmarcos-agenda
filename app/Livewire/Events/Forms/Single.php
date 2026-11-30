@@ -230,22 +230,24 @@ class Single extends Component
             Gate::authorize('confirmImmediately', Event::class);
         }
 
-        $selectedPlaces = Place::query()->whereKey($validated['place_ids'])->get();
-        $placeHours     = $selectedPlaces->mapWithKeys(function (Place $place) use ($validated): array {
-            $hours = $validated['place_hours'][$place->id] ?? ['before' => 0, 'after' => 0];
+        if ($validated['place_ids'] !== []) {
+            $selectedPlaces = Place::query()->whereKey($validated['place_ids'])->get();
+            $placeHours     = $selectedPlaces->mapWithKeys(function (Place $place) use ($validated): array {
+                $hours = $validated['place_hours'][$place->id] ?? ['before' => 0, 'after' => 0];
 
-            return [$place->id => [
-                'before_hours' => $hours['before'],
-                'after_hours'  => $hours['after'],
-            ]];
-        })->all();
+                return [$place->id => [
+                    'before_hours' => $hours['before'],
+                    'after_hours'  => $hours['after'],
+                ]];
+            })->all();
 
-        $this->placeConflicts = $checkPlaceAvailability->handle(
-            $validated['starts_at'],
-            $validated['ends_at'],
-            $selectedPlaces,
-            $placeHours,
-        );
+            $this->placeConflicts = $checkPlaceAvailability->handle(
+                $validated['starts_at'],
+                $validated['ends_at'],
+                $selectedPlaces,
+                $placeHours,
+            );
+        }
 
         if ($this->placeConflicts !== []) {
             $this->conflictsSlide = true;
@@ -387,8 +389,8 @@ class Single extends Component
             'participation_cost'         => ['nullable', 'string', 'max:255'],
             'contact_name'               => ['nullable', 'string', 'max:255'],
             'contact_phone'              => ['nullable', 'string', 'max:20'],
-            'community_id'               => ['required', 'integer', Rule::exists('communities', 'id')],
-            'place_ids'                  => ['required', 'array', 'min:1'],
+            'community_id'               => ['nullable', 'integer', Rule::exists('communities', 'id')],
+            'place_ids'                  => ['array'],
             'place_ids.*'                => ['integer', Rule::exists('places', 'id')->where('community_id', $this->community_id)],
             'place_hours'                => ['array'],
             'place_hours.*.before'       => ['required', 'numeric', 'min:0', 'multiple_of:0.25'],
@@ -425,8 +427,9 @@ class Single extends Component
             ]);
         }
 
-        $validated['starts_at'] = $startsAt->format('Y-m-d H:i:s');
-        $validated['ends_at']   = $endsAt->format('Y-m-d H:i:s');
+        $validated['starts_at']    = $startsAt->format('Y-m-d H:i:s');
+        $validated['ends_at']      = $endsAt->format('Y-m-d H:i:s');
+        $validated['community_id'] = filled($validated['community_id']) ? $validated['community_id'] : null;
 
         return $validated;
     }

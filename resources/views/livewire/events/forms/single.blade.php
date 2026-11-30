@@ -52,7 +52,7 @@
 
     <x-card header="Local e ambientes" shadowless bordered>
         <div class="grid gap-4 md:grid-cols-2 [&>*]:min-w-0">
-            <x-select.native wire:model.live="community_id" label="Comunidade *" required>
+            <x-select.native wire:model.live="community_id" label="Comunidade">
                 <option value="">Selecione uma comunidade</option>
                 @foreach ($communities as $community)
                     <option wire:key="event-community-{{ $community['value'] }}" value="{{ $community['value'] }}">{{ $community['label'] }}</option>
