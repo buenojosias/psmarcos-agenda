@@ -22,6 +22,17 @@
     </div>
 
     <div class="flex justify-end">
-        <x-button submit text="Salvar detalhes" loading="save" />
+        @if ($event->recurrence_code === null)
+            <x-button submit text="Salvar detalhes" loading="save" />
+        @else
+            <x-dropdown position="bottom-end">
+                <x-slot:action>
+                    <x-button text="Salvar detalhes" icon="tabler.chevron-down" position="right" x-on:click="show = !show" />
+                </x-slot:action>
+                <x-dropdown.items text="Esta ocorrência" type="button" wire:click="save" />
+                <x-dropdown.items text="Todas as ocorrências" type="button" wire:click="saveAll" />
+                <x-dropdown.items text="Todas a partir desta" type="button" wire:click="saveFollowing" />
+            </x-dropdown>
+        @endif
     </div>
 </form>

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Models\User;
 use App\Models\Event;
+use App\Models\Group;
 use App\Models\Place;
 use Livewire\Livewire;
 use App\Models\Community;
@@ -152,7 +153,7 @@ it('loads only the current occurrence of a recurring event', function () {
         ->test(Edit::class, ['event' => $currentOccurrence])
         ->assertSet('event.id', $currentOccurrence->id)
         ->assertSee('Solicitar divulgação')
-        ->assertSee('Ao ativar esta opção, será solicitada divulgação apenas desta ocorrência de evento.');
+        ->assertSee('Todas as ocorrências');
 });
 
 it('links the reschedule button to the reschedule edit tab', function () {
@@ -184,7 +185,7 @@ it('loads the current general information', function () {
         ->assertSet('is_public', true)
         ->assertSet('advertisable', true)
         ->assertSee('Solicitar divulgação')
-        ->assertDontSee('Ao ativar esta opção, será solicitada divulgação apenas desta ocorrência de evento.');
+        ->assertDontSee('Todas as ocorrências');
 });
 
 it('allows an authorized user to edit general information', function () {
@@ -221,7 +222,9 @@ it('saves a recurring occurrence complement and advertising request without chan
 
     Livewire::actingAs($user)
         ->test(General::class, ['event' => $event])
-        ->assertSee('Ao ativar esta opção, será solicitada divulgação apenas desta ocorrência de evento.')
+        ->assertSee('Esta ocorrência')
+        ->assertSee('Todas as ocorrências')
+        ->assertSee('Todas a partir desta')
         ->set('complement', 'Celebração das famílias')
         ->set('advertisable', true)
         ->assertSet('is_public', true)
@@ -234,6 +237,63 @@ it('saves a recurring occurrence complement and advertising request without chan
         ->and($otherOccurrence->refresh()->complement)->toBeNull()
         ->and($otherOccurrence->is_public)->toBeFalse()
         ->and($otherOccurrence->advertisable)->toBeFalse();
+});
+
+it('updates only occurrences from today when saving all general information', function () {
+    $this->travelTo('2026-11-30 15:00:00');
+    Gate::before(static fn (): bool => true);
+    $user     = User::factory()->create();
+    $previous = Event::factory()->create(['name' => 'Anterior', 'recurrence_code' => 'weekly-event', 'starts_at' => '2026-11-29 10:00:00']);
+    $selected = Event::factory()->create(['name' => 'Selecionado', 'recurrence_code' => 'weekly-event', 'starts_at' => '2026-12-02 10:00:00']);
+    $next     = Event::factory()->create(['name' => 'Próximo', 'recurrence_code' => 'weekly-event', 'starts_at' => '2026-12-03 10:00:00']);
+    $other    = Event::factory()->create(['name' => 'Outra série', 'recurrence_code' => 'another-event', 'starts_at' => '2026-12-03 10:00:00']);
+
+    Livewire::actingAs($user)->test(General::class, ['event' => $selected])
+        ->set('name', 'Nome da série')
+        ->call('saveAll')
+        ->assertHasNoErrors();
+
+    expect($previous->refresh()->name)->toBe('Anterior')
+        ->and($selected->refresh()->name)->toBe('Nome da série')
+        ->and($next->refresh()->name)->toBe('Nome da série')
+        ->and($other->refresh()->name)->toBe('Outra série');
+});
+
+it('updates general information from the selected date including earlier hours that day', function () {
+    $this->travelTo('2026-11-30 15:00:00');
+    Gate::before(static fn (): bool => true);
+    $user     = User::factory()->create();
+    $previous = Event::factory()->create(['name' => 'Anterior', 'recurrence_code' => 'weekly-event', 'starts_at' => '2026-12-01 10:00:00']);
+    $sameDay  = Event::factory()->create(['name' => 'Mesmo dia', 'recurrence_code' => 'weekly-event', 'starts_at' => '2026-12-02 08:00:00']);
+    $selected = Event::factory()->create(['name' => 'Selecionado', 'recurrence_code' => 'weekly-event', 'starts_at' => '2026-12-02 10:00:00']);
+    $next     = Event::factory()->create(['name' => 'Próximo', 'recurrence_code' => 'weekly-event', 'starts_at' => '2026-12-03 10:00:00']);
+
+    Livewire::actingAs($user)->test(General::class, ['event' => $selected])
+        ->set('name', 'Nome a partir desta')
+        ->call('saveFollowing')
+        ->assertHasNoErrors();
+
+    expect($previous->refresh()->name)->toBe('Anterior')
+        ->and($sameDay->refresh()->name)->toBe('Nome a partir desta')
+        ->and($selected->refresh()->name)->toBe('Nome a partir desta')
+        ->and($next->refresh()->name)->toBe('Nome a partir desta');
+});
+
+it('rolls back general changes when a later occurrence cannot be edited', function () {
+    $this->travelTo('2026-11-30 15:00:00');
+    $user  = User::factory()->create(['roles' => ['member'], 'is_active' => true]);
+    $group = Group::factory()->create();
+    $group->users()->attach($user);
+    $selected = Event::factory()->for($group)->create(['name' => 'Selecionado', 'recurrence_code' => 'weekly-event', 'starts_at' => '2026-12-01 10:00:00']);
+    $other    = Event::factory()->for(Group::factory())->create(['name' => 'Sem permissão', 'recurrence_code' => 'weekly-event', 'starts_at' => '2026-12-02 10:00:00']);
+
+    Livewire::actingAs($user)->test(General::class, ['event' => $selected])
+        ->set('name', 'Novo nome')
+        ->call('saveAll')
+        ->assertForbidden();
+
+    expect($selected->refresh()->name)->toBe('Selecionado')
+        ->and($other->refresh()->name)->toBe('Sem permissão');
 });
 
 it('clears the advertising request when a public event becomes private', function () {
@@ -325,6 +385,94 @@ it('starts with an empty details form when the event has no details', function (
         ->assertSet('registration_required', false)
         ->assertSee('Público-alvo')
         ->assertSee('Salvar detalhes');
+});
+
+it('shows the save scope menu only for recurring event details', function () {
+    Gate::before(static fn (): bool => true);
+    $user      = User::factory()->create();
+    $recurring = Event::factory()->create(['recurrence_code' => 'weekly-event']);
+    $single    = Event::factory()->create();
+
+    Livewire::actingAs($user)->test(Details::class, ['event' => $recurring])
+        ->assertSee('Esta ocorrência')
+        ->assertSee('Todas as ocorrências')
+        ->assertSee('Todas a partir desta');
+
+    Livewire::actingAs($user)->test(Details::class, ['event' => $single])
+        ->assertSee('Salvar detalhes')
+        ->assertDontSee('Todas as ocorrências');
+});
+
+it('updates only the selected recurring event details', function () {
+    Gate::before(static fn (): bool => true);
+    $user     = User::factory()->create();
+    $selected = Event::factory()->create(['recurrence_code' => 'weekly-event']);
+    $other    = Event::factory()->create(['recurrence_code' => 'weekly-event']);
+
+    Livewire::actingAs($user)->test(Details::class, ['event' => $selected])
+        ->set('contact_name', 'Maria')
+        ->call('save')
+        ->assertHasNoErrors();
+
+    expect($selected->detail()->first()?->contact_name)->toBe('Maria')
+        ->and($other->detail()->exists())->toBeFalse();
+});
+
+it('updates details only on occurrences from today when saving all', function () {
+    $this->travelTo('2026-11-30 15:00:00');
+    Gate::before(static fn (): bool => true);
+    $user     = User::factory()->create();
+    $previous = Event::factory()->create(['recurrence_code' => 'weekly-event', 'starts_at' => '2026-11-29 10:00:00']);
+    $selected = Event::factory()->create(['recurrence_code' => 'weekly-event', 'starts_at' => '2026-12-02 10:00:00']);
+    $next     = Event::factory()->create(['recurrence_code' => 'weekly-event', 'starts_at' => '2026-12-03 10:00:00']);
+    $other    = Event::factory()->create(['recurrence_code' => 'another-event', 'starts_at' => '2026-12-03 10:00:00']);
+
+    Livewire::actingAs($user)->test(Details::class, ['event' => $selected])
+        ->set('contact_name', 'Maria')
+        ->call('saveAll')
+        ->assertHasNoErrors();
+
+    expect($previous->detail()->exists())->toBeFalse()
+        ->and($selected->detail()->first()?->contact_name)->toBe('Maria')
+        ->and($next->detail()->first()?->contact_name)->toBe('Maria')
+        ->and($other->detail()->exists())->toBeFalse();
+});
+
+it('updates details from the selected date including earlier hours that day', function () {
+    $this->travelTo('2026-11-30 15:00:00');
+    Gate::before(static fn (): bool => true);
+    $user     = User::factory()->create();
+    $previous = Event::factory()->create(['recurrence_code' => 'weekly-event', 'starts_at' => '2026-12-01 10:00:00']);
+    $sameDay  = Event::factory()->create(['recurrence_code' => 'weekly-event', 'starts_at' => '2026-12-02 08:00:00']);
+    $selected = Event::factory()->create(['recurrence_code' => 'weekly-event', 'starts_at' => '2026-12-02 10:00:00']);
+    $next     = Event::factory()->create(['recurrence_code' => 'weekly-event', 'starts_at' => '2026-12-03 10:00:00']);
+
+    Livewire::actingAs($user)->test(Details::class, ['event' => $selected])
+        ->set('contact_name', 'Maria')
+        ->call('saveFollowing')
+        ->assertHasNoErrors();
+
+    expect($previous->detail()->exists())->toBeFalse()
+        ->and($sameDay->detail()->first()?->contact_name)->toBe('Maria')
+        ->and($selected->detail()->first()?->contact_name)->toBe('Maria')
+        ->and($next->detail()->first()?->contact_name)->toBe('Maria');
+});
+
+it('rolls back detail changes when a later occurrence cannot be edited', function () {
+    $this->travelTo('2026-11-30 15:00:00');
+    $user  = User::factory()->create(['roles' => ['member'], 'is_active' => true]);
+    $group = Group::factory()->create();
+    $group->users()->attach($user);
+    $selected = Event::factory()->for($group)->create(['recurrence_code' => 'weekly-event', 'starts_at' => '2026-12-01 10:00:00']);
+    $other    = Event::factory()->for(Group::factory())->create(['recurrence_code' => 'weekly-event', 'starts_at' => '2026-12-02 10:00:00']);
+
+    Livewire::actingAs($user)->test(Details::class, ['event' => $selected])
+        ->set('contact_name', 'Maria')
+        ->call('saveAll')
+        ->assertForbidden();
+
+    expect($selected->detail()->exists())->toBeFalse()
+        ->and($other->detail()->exists())->toBeFalse();
 });
 
 it('allows an authorized user to save event details', function () {

@@ -13,16 +13,22 @@
         <div class="flex flex-col gap-4">
             <x-toggle wire:model.live="is_public" label="Evento público" />
 
-            <div>
-                <x-toggle wire:model.live="advertisable" label="Solicitar divulgação" />
-                @if ($event->recurrence_code !== null)
-                    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">Ao ativar esta opção, será solicitada divulgação apenas desta ocorrência de evento.</p>
-                @endif
-            </div>
+            <x-toggle wire:model.live="advertisable" label="Solicitar divulgação" />
         </div>
     </div>
 
     <div class="flex justify-end">
-        <x-button submit text="Salvar" loading="save" />
+        @if ($event->recurrence_code === null)
+            <x-button submit text="Salvar" loading="save" />
+        @else
+            <x-dropdown position="bottom-end">
+                <x-slot:action>
+                    <x-button text="Salvar" icon="tabler.chevron-down" position="right" x-on:click="show = !show" />
+                </x-slot:action>
+                <x-dropdown.items text="Esta ocorrência" type="button" wire:click="save" />
+                <x-dropdown.items text="Todas as ocorrências" type="button" wire:click="saveAll" />
+                <x-dropdown.items text="Todas a partir desta" type="button" wire:click="saveFollowing" />
+            </x-dropdown>
+        @endif
     </div>
 </form>

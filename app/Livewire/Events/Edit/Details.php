@@ -6,6 +6,7 @@ namespace App\Livewire\Events\Edit;
 
 use App\Models\Event;
 use Livewire\Component;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Gate;
 use TallStackUi\Traits\Interactions;
@@ -45,21 +46,17 @@ class Details extends Component
 
     public function save(UpdateEventDetailsAction $updateEventDetails): void
     {
-        $user = user();
-        abort_if($user === null, 401);
+        $this->saveForScope($updateEventDetails, 'single');
+    }
 
-        $changed = $updateEventDetails->handle($this->event, $this->validate(), $user);
+    public function saveAll(UpdateEventDetailsAction $updateEventDetails): void
+    {
+        $this->saveForScope($updateEventDetails, 'all');
+    }
 
-        $this->event->refresh();
-        $this->loadDetails();
-
-        if (! $changed) {
-            $this->toast()->info('Sem alterações', 'Nenhum detalhe foi modificado.')->send();
-
-            return;
-        }
-
-        $this->toast()->success('Detalhes atualizados', 'As informações do evento foram salvas.')->send();
+    public function saveFollowing(UpdateEventDetailsAction $updateEventDetails): void
+    {
+        $this->saveForScope($updateEventDetails, 'following');
     }
 
     public function render(): View
@@ -83,6 +80,50 @@ class Details extends Component
             'contact_name'               => ['nullable', 'string', 'max:255'],
             'contact_phone'              => ['nullable', 'string', 'max:20'],
         ];
+    }
+
+    private function saveForScope(UpdateEventDetailsAction $updateEventDetails, string $scope): void
+    {
+        $user = user();
+        abort_if($user === null, 401);
+
+        $validated = $this->validate();
+
+        if ($scope === 'single') {
+            $changed = $updateEventDetails->handle($this->event, $validated, $user);
+        } else {
+            $changed = DB::transaction(function () use ($updateEventDetails, $validated, $user, $scope): bool {
+                $event = Event::query()->lockForUpdate()->findOrFail($this->event->id);
+                Gate::authorize('update', $event);
+
+                abort_if($event->recurrence_code === null, 422);
+
+                $occurrences = Event::query()
+                    ->where('recurrence_code', $event->recurrence_code)
+                    ->whereDate('starts_at', '>=', $scope === 'all' ? today() : $event->starts_at->toDateString())
+                    ->lockForUpdate();
+
+                $changed = false;
+
+                foreach ($occurrences->lazyById() as $occurrence) {
+                    $occurrenceChanged = $updateEventDetails->handle($occurrence, $validated, $user);
+                    $changed           = $occurrenceChanged || $changed;
+                }
+
+                return $changed;
+            });
+        }
+
+        $this->event->refresh();
+        $this->loadDetails();
+
+        if (! $changed) {
+            $this->toast()->info('Sem alterações', 'Nenhum detalhe foi modificado.')->send();
+
+            return;
+        }
+
+        $this->toast()->success('Detalhes atualizados', 'As informações do evento foram salvas.')->send();
     }
 
     private function loadDetails(): void
