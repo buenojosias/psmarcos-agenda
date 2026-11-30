@@ -601,6 +601,127 @@ it('asks for confirmation before removing an environment reservation', function 
     $this->assertModelExists($primaryReservation);
 });
 
+it('opens the scope modal for recurring reservation actions', function () {
+    Gate::before(static fn (): bool => true);
+    $user           = User::factory()->create();
+    $primaryPlace   = editReservationPlace('Igreja principal');
+    $secondaryPlace = $primaryPlace->community->places()->create(['name' => 'Sala de apoio']);
+    $event          = Event::factory()->create(['community_id' => $primaryPlace->community_id, 'recurrence_code' => 'weekly-event', 'status' => EventStatusEnum::CONFIRMED]);
+    $event->reservations()->create(['place_id' => $primaryPlace->id, 'reserved_from' => $event->starts_at, 'reserved_to' => $event->ends_at, 'is_primary' => true]);
+    $secondary = $event->reservations()->create(['place_id' => $secondaryPlace->id, 'reserved_from' => $event->starts_at, 'reserved_to' => $event->ends_at]);
+
+    $component = Livewire::actingAs($user)->test(Reservations::class, ['event' => $event])
+        ->assertSeeHtml('wire:click="choosePrimaryScope('.$secondary->id.')"')
+        ->call('choosePrimaryScope', $secondary->id)
+        ->assertSet('reservationScopeModal', true)
+        ->assertSet('reservationScopeAction', 'primary')
+        ->assertSee('Desta ocorrência')
+        ->assertSee('De todas as ocorrências')
+        ->assertSee('Desta em diante');
+
+    $component->call('confirmDeleteReservation', $secondary->id)
+        ->assertSet('reservationScopeModal', true)
+        ->assertSet('reservationScopeAction', 'delete')
+        ->assertSee('Remover ambiente');
+});
+
+it('sets the matching environment as primary in the chosen recurrence scope', function (string $scope, bool $changesEarlier, bool $changesNext) {
+    $this->travelTo('2026-11-30 15:00:00');
+    Gate::before(static fn (): bool => true);
+    $user           = User::factory()->create();
+    $primaryPlace   = editReservationPlace('Igreja principal');
+    $secondaryPlace = $primaryPlace->community->places()->create(['name' => 'Sala de apoio']);
+    $attributes     = ['community_id' => $primaryPlace->community_id, 'recurrence_code' => 'weekly-event', 'status' => EventStatusEnum::CONFIRMED, 'is_external' => false];
+    $past           = Event::factory()->create([...$attributes, 'starts_at' => '2026-11-29 10:00:00', 'ends_at' => '2026-11-29 11:00:00']);
+    $earlier        = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-01 10:00:00', 'ends_at' => '2026-12-01 11:00:00']);
+    $selected       = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-02 10:00:00', 'ends_at' => '2026-12-02 11:00:00']);
+    $next           = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-03 10:00:00', 'ends_at' => '2026-12-03 11:00:00']);
+
+    foreach ([$past, $earlier, $selected, $next] as $occurrence) {
+        $occurrence->reservations()->create(['place_id' => $primaryPlace->id, 'reserved_from' => $occurrence->starts_at, 'reserved_to' => $occurrence->ends_at, 'is_primary' => true]);
+        $secondary = $occurrence->reservations()->create(['place_id' => $secondaryPlace->id, 'reserved_from' => $occurrence->starts_at, 'reserved_to' => $occurrence->ends_at]);
+
+        if ($occurrence->is($selected)) {
+            $selectedSecondary = $secondary;
+        }
+    }
+
+    Livewire::actingAs($user)->test(Reservations::class, ['event' => $selected])
+        ->call('choosePrimaryScope', $selectedSecondary->id)
+        ->call('applyReservationScope', $scope)
+        ->assertHasNoErrors()
+        ->assertSet('reservationScopeModal', false);
+
+    expect($past->reservations()->where('place_id', $secondaryPlace->id)->sole()->is_primary)->toBeFalse()
+        ->and($earlier->reservations()->where('place_id', $secondaryPlace->id)->sole()->is_primary)->toBe($changesEarlier)
+        ->and($selected->reservations()->where('place_id', $secondaryPlace->id)->sole()->is_primary)->toBeTrue()
+        ->and($next->reservations()->where('place_id', $secondaryPlace->id)->sole()->is_primary)->toBe($changesNext);
+})->with([
+    'selected occurrence' => ['single', false, false],
+    'all from today'      => ['all', true, true],
+    'from selected date'  => ['following', false, true],
+]);
+
+it('removes the matching environment in the chosen recurrence scope', function (string $scope, bool $removesEarlier, bool $removesNext) {
+    $this->travelTo('2026-11-30 15:00:00');
+    Gate::before(static fn (): bool => true);
+    $user           = User::factory()->create();
+    $primaryPlace   = editReservationPlace('Igreja principal');
+    $secondaryPlace = $primaryPlace->community->places()->create(['name' => 'Sala de apoio']);
+    $attributes     = ['community_id' => $primaryPlace->community_id, 'recurrence_code' => 'weekly-event', 'status' => EventStatusEnum::CONFIRMED, 'is_external' => false];
+    $past           = Event::factory()->create([...$attributes, 'starts_at' => '2026-11-29 10:00:00', 'ends_at' => '2026-11-29 11:00:00']);
+    $earlier        = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-01 10:00:00', 'ends_at' => '2026-12-01 11:00:00']);
+    $selected       = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-02 10:00:00', 'ends_at' => '2026-12-02 11:00:00']);
+    $next           = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-03 10:00:00', 'ends_at' => '2026-12-03 11:00:00']);
+
+    foreach ([$past, $earlier, $selected, $next] as $occurrence) {
+        $occurrence->reservations()->create(['place_id' => $primaryPlace->id, 'reserved_from' => $occurrence->starts_at, 'reserved_to' => $occurrence->ends_at, 'is_primary' => true]);
+        $secondary = $occurrence->reservations()->create(['place_id' => $secondaryPlace->id, 'reserved_from' => $occurrence->starts_at, 'reserved_to' => $occurrence->ends_at]);
+
+        if ($occurrence->is($selected)) {
+            $selectedSecondary = $secondary;
+        }
+    }
+
+    Livewire::actingAs($user)->test(Reservations::class, ['event' => $selected])
+        ->call('confirmDeleteReservation', $selectedSecondary->id)
+        ->call('applyReservationScope', $scope)
+        ->assertHasNoErrors()
+        ->assertSet('reservationScopeModal', false);
+
+    expect($past->reservations()->where('place_id', $secondaryPlace->id)->exists())->toBeTrue()
+        ->and($earlier->reservations()->where('place_id', $secondaryPlace->id)->exists())->toBe(! $removesEarlier)
+        ->and($selected->reservations()->where('place_id', $secondaryPlace->id)->exists())->toBeFalse()
+        ->and($next->reservations()->where('place_id', $secondaryPlace->id)->exists())->toBe(! $removesNext);
+})->with([
+    'selected occurrence' => ['single', false, false],
+    'all from today'      => ['all', true, true],
+    'from selected date'  => ['following', false, true],
+]);
+
+it('keeps every reservation when one occurrence cannot remove its only environment', function () {
+    $this->travelTo('2026-11-30 15:00:00');
+    Gate::before(static fn (): bool => true);
+    $user           = User::factory()->create();
+    $primaryPlace   = editReservationPlace('Igreja principal');
+    $secondaryPlace = $primaryPlace->community->places()->create(['name' => 'Sala de apoio']);
+    $attributes     = ['community_id' => $primaryPlace->community_id, 'recurrence_code' => 'weekly-event', 'status' => EventStatusEnum::CONFIRMED, 'is_external' => false];
+    $selected       = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-01 10:00:00', 'ends_at' => '2026-12-01 11:00:00']);
+    $next           = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-02 10:00:00', 'ends_at' => '2026-12-02 11:00:00']);
+    $selected->reservations()->create(['place_id' => $primaryPlace->id, 'reserved_from' => $selected->starts_at, 'reserved_to' => $selected->ends_at, 'is_primary' => true]);
+    $secondary = $selected->reservations()->create(['place_id' => $secondaryPlace->id, 'reserved_from' => $selected->starts_at, 'reserved_to' => $selected->ends_at]);
+    $next->reservations()->create(['place_id' => $secondaryPlace->id, 'reserved_from' => $next->starts_at, 'reserved_to' => $next->ends_at, 'is_primary' => true]);
+
+    Livewire::actingAs($user)->test(Reservations::class, ['event' => $selected])
+        ->call('confirmDeleteReservation', $secondary->id)
+        ->call('applyReservationScope', 'all')
+        ->assertHasErrors('reservation')
+        ->assertSet('reservationScopeModal', true);
+
+    expect($selected->reservations()->where('place_id', $secondaryPlace->id)->exists())->toBeTrue()
+        ->and($next->reservations()->where('place_id', $secondaryPlace->id)->exists())->toBeTrue();
+});
+
 it('shows a reserved child environment with its parent in the reservations table', function () {
     Gate::before(static fn (): bool => true);
     $user           = User::factory()->create();
@@ -664,6 +785,7 @@ it('creates an event reservation immediately from the modal form', function () {
     Livewire::actingAs($user)
         ->test(Reservations::class, ['event' => $event])
         ->call('openCreate')
+        ->assertDontSee('Todas as ocorrências')
         ->set('place_id', $place->id)
         ->set('reserved_from', '2026-10-09T18:00')
         ->set('reserved_to', '2026-10-10T12:00')
@@ -676,6 +798,257 @@ it('creates an event reservation immediately from the modal form', function () {
 
     expect($reservation->place_id)->toBe($place->id)
         ->and($reservation->is_primary)->toBeTrue();
+});
+
+it('offers recurrence scopes only when adding a reservation to a recurring event', function () {
+    Gate::before(static fn (): bool => true);
+    $user        = User::factory()->create();
+    $place       = editReservationPlace();
+    $event       = Event::factory()->create(['community_id' => $place->community_id, 'recurrence_code' => 'weekly-event']);
+    $reservation = $event->reservations()->create([
+        'place_id'      => $place->id,
+        'reserved_from' => $event->starts_at,
+        'reserved_to'   => $event->ends_at,
+    ]);
+
+    Livewire::actingAs($user)->test(Reservations::class, ['event' => $event])
+        ->call('openCreate')
+        ->assertSee('Esta ocorrência')
+        ->assertSee('Todas as ocorrências')
+        ->assertSee('Todas a partir desta')
+        ->call('openEdit', $reservation->id)
+        ->assertSee('Salvar reserva')
+        ->assertDontSee('Todas as ocorrências');
+});
+
+it('adds a reservation only to the selected recurring occurrence', function () {
+    Gate::before(static fn (): bool => true);
+    $user       = User::factory()->create();
+    $place      = editReservationPlace();
+    $attributes = ['community_id' => $place->community_id, 'recurrence_code' => 'weekly-event', 'status' => EventStatusEnum::CONFIRMED, 'is_external' => false];
+    $selected   = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-01 10:00:00', 'ends_at' => '2026-12-01 11:00:00']);
+    $other      = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-02 10:00:00', 'ends_at' => '2026-12-02 11:00:00']);
+
+    Livewire::actingAs($user)->test(Reservations::class, ['event' => $selected])
+        ->call('openCreate')
+        ->set('place_id', $place->id)
+        ->call('saveReservation')
+        ->assertHasNoErrors();
+
+    expect($selected->reservations()->count())->toBe(1)
+        ->and($other->reservations()->exists())->toBeFalse();
+});
+
+it('uses each occurrence date and preserves the selected reservation times when saving all', function () {
+    $this->travelTo('2026-11-30 15:00:00');
+    Gate::before(static fn (): bool => true);
+    $user       = User::factory()->create();
+    $place      = editReservationPlace();
+    $attributes = ['community_id' => $place->community_id, 'recurrence_code' => 'weekly-event', 'status' => EventStatusEnum::CONFIRMED, 'is_external' => false];
+    $previous   = Event::factory()->create([...$attributes, 'starts_at' => '2026-11-29 10:00:00', 'ends_at' => '2026-11-29 11:00:00']);
+    $today      = Event::factory()->create([...$attributes, 'starts_at' => '2026-11-30 10:00:00', 'ends_at' => '2026-11-30 11:00:00']);
+    $selected   = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-02 10:00:00', 'ends_at' => '2026-12-02 11:00:00']);
+    $next       = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-03 14:00:00', 'ends_at' => '2026-12-03 16:00:00']);
+    $unrelated  = Event::factory()->create([...$attributes, 'recurrence_code' => 'another-event', 'starts_at' => '2026-12-04 10:00:00', 'ends_at' => '2026-12-04 11:00:00']);
+
+    Livewire::actingAs($user)->test(Reservations::class, ['event' => $selected])
+        ->call('openCreate')
+        ->set('place_id', $place->id)
+        ->set('reserved_from', '2026-12-02T08:00')
+        ->set('reserved_to', '2026-12-02T18:00')
+        ->call('saveReservationAll')
+        ->assertHasNoErrors()
+        ->assertSet('reservationModal', false);
+
+    expect($previous->reservations()->exists())->toBeFalse()
+        ->and($today->reservations()->sole()->reserved_from->format('Y-m-d H:i'))->toBe('2026-11-30 08:00')
+        ->and($selected->reservations()->sole()->reserved_to->format('Y-m-d H:i'))->toBe('2026-12-02 18:00')
+        ->and($next->reservations()->sole()->reserved_from->format('Y-m-d H:i'))->toBe('2026-12-03 08:00')
+        ->and($next->reservations()->sole()->reserved_to->format('Y-m-d H:i'))->toBe('2026-12-03 18:00')
+        ->and($unrelated->reservations()->exists())->toBeFalse();
+});
+
+it('adds reservations from the selected date and excludes earlier dates', function () {
+    $this->travelTo('2026-11-30 15:00:00');
+    Gate::before(static fn (): bool => true);
+    $user       = User::factory()->create();
+    $place      = editReservationPlace();
+    $attributes = ['community_id' => $place->community_id, 'recurrence_code' => 'weekly-event', 'status' => EventStatusEnum::CONFIRMED, 'is_external' => false];
+    $previous   = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-01 10:00:00', 'ends_at' => '2026-12-01 11:00:00']);
+    $selected   = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-02 10:00:00', 'ends_at' => '2026-12-02 11:00:00']);
+    $next       = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-03 10:00:00', 'ends_at' => '2026-12-03 11:00:00']);
+
+    Livewire::actingAs($user)->test(Reservations::class, ['event' => $selected])
+        ->call('openCreate')
+        ->set('place_id', $place->id)
+        ->set('reserved_from', '2026-12-02T09:00')
+        ->set('reserved_to', '2026-12-02T12:00')
+        ->call('saveReservationFollowing')
+        ->assertHasNoErrors();
+
+    expect($previous->reservations()->exists())->toBeFalse()
+        ->and($selected->reservations()->sole()->reserved_from->format('Y-m-d H:i'))->toBe('2026-12-02 09:00')
+        ->and($next->reservations()->sole()->reserved_from->format('Y-m-d H:i'))->toBe('2026-12-03 09:00');
+});
+
+it('preserves reservation dates before and after the selected event date across the series', function () {
+    $this->travelTo('2026-11-30 15:00:00');
+    Gate::before(static fn (): bool => true);
+    $user       = User::factory()->create();
+    $place      = editReservationPlace();
+    $attributes = ['community_id' => $place->community_id, 'recurrence_code' => 'weekly-event', 'status' => EventStatusEnum::CONFIRMED, 'is_external' => false];
+    $selected   = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-02 10:00:00', 'ends_at' => '2026-12-02 11:00:00']);
+    $next       = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-09 14:00:00', 'ends_at' => '2026-12-09 16:00:00']);
+
+    Livewire::actingAs($user)->test(Reservations::class, ['event' => $selected])
+        ->call('openCreate')
+        ->set('place_id', $place->id)
+        ->set('reserved_from', '2026-12-01T18:00')
+        ->set('reserved_to', '2026-12-03T18:00')
+        ->call('saveReservationFollowing')
+        ->assertHasNoErrors();
+
+    expect($selected->reservations()->sole()->reserved_from->format('Y-m-d H:i'))->toBe('2026-12-01 18:00')
+        ->and($selected->reservations()->sole()->reserved_to->format('Y-m-d H:i'))->toBe('2026-12-03 18:00')
+        ->and($next->reservations()->sole()->reserved_from->format('Y-m-d H:i'))->toBe('2026-12-08 18:00')
+        ->and($next->reservations()->sole()->reserved_to->format('Y-m-d H:i'))->toBe('2026-12-10 18:00');
+});
+
+it('lists conflicting dates and saves only available dates after confirmation', function () {
+    $this->travelTo('2026-11-30 15:00:00');
+    Gate::before(static fn (): bool => true);
+    $user       = User::factory()->create();
+    $place      = editReservationPlace();
+    $attributes = ['community_id' => $place->community_id, 'recurrence_code' => 'weekly-event', 'status' => EventStatusEnum::CONFIRMED, 'is_external' => false];
+    $selected   = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-01 10:00:00', 'ends_at' => '2026-12-01 11:00:00']);
+    $next       = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-02 10:00:00', 'ends_at' => '2026-12-02 11:00:00']);
+    $busyEvent  = Event::factory()->create(['starts_at' => '2026-12-02 10:00:00', 'ends_at' => '2026-12-02 11:00:00']);
+    $busyEvent->reservations()->create([
+        'place_id'      => $place->id,
+        'reserved_from' => '2026-12-02 09:30:00',
+        'reserved_to'   => '2026-12-02 11:30:00',
+    ]);
+
+    $component = Livewire::actingAs($user)->test(Reservations::class, ['event' => $selected])
+        ->call('openCreate')
+        ->set('place_id', $place->id)
+        ->set('reserved_from', '2026-12-01T09:00')
+        ->set('reserved_to', '2026-12-01T12:00')
+        ->call('saveReservationAll')
+        ->assertHasNoErrors()
+        ->assertSet('reservationModal', true)
+        ->assertSet('conflictingDates', [['event_id' => $next->id, 'label' => '02/12/2026 10:00']])
+        ->assertSet('availableDatesCount', 1)
+        ->assertSee('Datas conflitantes:')
+        ->assertSee('02/12/2026 10:00')
+        ->assertSee('Salvar datas não conflitantes');
+
+    expect($selected->reservations()->exists())->toBeFalse()
+        ->and($next->reservations()->exists())->toBeFalse();
+
+    $component->call('saveNonConflictingReservations')
+        ->assertHasNoErrors()
+        ->assertSet('reservationModal', false);
+
+    expect($selected->reservations()->count())->toBe(1)
+        ->and($next->reservations()->exists())->toBeFalse();
+});
+
+it('shows every conflicting date without offering partial save when none is available', function () {
+    $this->travelTo('2026-11-30 15:00:00');
+    Gate::before(static fn (): bool => true);
+    $user       = User::factory()->create();
+    $place      = editReservationPlace();
+    $attributes = ['community_id' => $place->community_id, 'recurrence_code' => 'weekly-event', 'status' => EventStatusEnum::CONFIRMED, 'is_external' => false];
+    $selected   = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-01 10:00:00', 'ends_at' => '2026-12-01 11:00:00']);
+    $next       = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-02 10:00:00', 'ends_at' => '2026-12-02 11:00:00']);
+
+    foreach ([$selected, $next] as $occurrence) {
+        Event::factory()->create()->reservations()->create([
+            'place_id'      => $place->id,
+            'reserved_from' => $occurrence->starts_at->copy()->subMinutes(30),
+            'reserved_to'   => $occurrence->ends_at->copy()->addMinutes(30),
+        ]);
+    }
+
+    Livewire::actingAs($user)->test(Reservations::class, ['event' => $selected])
+        ->call('openCreate')
+        ->set('place_id', $place->id)
+        ->set('reserved_from', '2026-12-01T09:00')
+        ->set('reserved_to', '2026-12-01T12:00')
+        ->call('saveReservationAll')
+        ->assertSet('conflictingDates', [
+            ['event_id' => $selected->id, 'label' => '01/12/2026 10:00'],
+            ['event_id' => $next->id, 'label' => '02/12/2026 10:00'],
+        ])
+        ->assertSet('availableDatesCount', 0)
+        ->assertSee('Todas as datas são conflitantes. Nenhuma reserva foi salva.')
+        ->assertDontSee('Salvar datas não conflitantes');
+
+    expect($selected->reservations()->exists())->toBeFalse()
+        ->and($next->reservations()->exists())->toBeFalse();
+});
+
+it('rechecks availability before saving nonconflicting dates', function () {
+    $this->travelTo('2026-11-30 15:00:00');
+    Gate::before(static fn (): bool => true);
+    $user       = User::factory()->create();
+    $place      = editReservationPlace();
+    $attributes = ['community_id' => $place->community_id, 'recurrence_code' => 'weekly-event', 'status' => EventStatusEnum::CONFIRMED, 'is_external' => false];
+    $selected   = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-01 10:00:00', 'ends_at' => '2026-12-01 11:00:00']);
+    $next       = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-02 10:00:00', 'ends_at' => '2026-12-02 11:00:00']);
+    $busyNext   = Event::factory()->create();
+    $busyNext->reservations()->create([
+        'place_id'      => $place->id,
+        'reserved_from' => '2026-12-02 09:30:00',
+        'reserved_to'   => '2026-12-02 11:30:00',
+    ]);
+
+    $component = Livewire::actingAs($user)->test(Reservations::class, ['event' => $selected])
+        ->call('openCreate')
+        ->set('place_id', $place->id)
+        ->set('reserved_from', '2026-12-01T09:00')
+        ->set('reserved_to', '2026-12-01T12:00')
+        ->call('saveReservationAll')
+        ->assertSet('availableDatesCount', 1);
+
+    Event::factory()->create()->reservations()->create([
+        'place_id'      => $place->id,
+        'reserved_from' => '2026-12-01 09:30:00',
+        'reserved_to'   => '2026-12-01 11:30:00',
+    ]);
+
+    $component->call('saveNonConflictingReservations')
+        ->assertSet('reservationModal', true)
+        ->assertSet('availableDatesCount', 0)
+        ->assertSee('Todas as datas são conflitantes. Nenhuma reserva foi salva.')
+        ->assertDontSee('Salvar datas não conflitantes');
+
+    expect($selected->reservations()->exists())->toBeFalse()
+        ->and($next->reservations()->exists())->toBeFalse();
+});
+
+it('lists overlapping reservations planned for two occurrences on the same date', function () {
+    $this->travelTo('2026-11-30 15:00:00');
+    Gate::before(static fn (): bool => true);
+    $user       = User::factory()->create();
+    $place      = editReservationPlace();
+    $attributes = ['community_id' => $place->community_id, 'recurrence_code' => 'weekly-event', 'status' => EventStatusEnum::CONFIRMED, 'is_external' => false];
+    $selected   = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-02 10:00:00', 'ends_at' => '2026-12-02 11:00:00']);
+    $sameDay    = Event::factory()->create([...$attributes, 'starts_at' => '2026-12-02 12:00:00', 'ends_at' => '2026-12-02 13:00:00']);
+
+    Livewire::actingAs($user)->test(Reservations::class, ['event' => $selected])
+        ->call('openCreate')
+        ->set('place_id', $place->id)
+        ->set('reserved_from', '2026-12-02T09:00')
+        ->set('reserved_to', '2026-12-02T14:00')
+        ->call('saveReservationFollowing')
+        ->assertSet('conflictingDates', [['event_id' => $sameDay->id, 'label' => '02/12/2026 12:00']])
+        ->assertSet('availableDatesCount', 1)
+        ->assertSee('Salvar datas não conflitantes');
+
+    expect($selected->reservations()->exists())->toBeFalse()
+        ->and($sameDay->reservations()->exists())->toBeFalse();
 });
 
 it('shows a friendly availability error without persisting the reservation', function () {

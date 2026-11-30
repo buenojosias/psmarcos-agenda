@@ -39,9 +39,13 @@
         @interact('column_action', $row)
             <div class="flex flex-nowrap justify-end gap-2">
                 @if (! $row->is_primary)
-                    <x-button icon="tabler.bolt" x-tooltip="Definir como principal" flat color="amber"
-                              wire:click="setPrimary({{ $row->id }})"
-                              loading="setPrimary({{ $row->id }})" />
+                    @if (! $row->is_recurring)
+                        <x-button icon="tabler.bolt" x-tooltip="Definir como principal" flat color="amber"
+                                  wire:click="setPrimary({{ $row->id }})" loading="setPrimary({{ $row->id }})" />
+                    @else
+                        <x-button icon="tabler.bolt" x-tooltip="Definir como principal" flat color="amber"
+                                  wire:click="choosePrimaryScope({{ $row->id }})" loading="choosePrimaryScope({{ $row->id }})" />
+                    @endif
                 @endif
 
                 <x-button icon="tabler.edit" x-tooltip="Editar" flat wire:click="openEdit({{ $row->id }})" />
@@ -70,9 +74,54 @@
             <x-input wire:model="reserved_to" type="datetime-local" label="Fim da reserva *" />
         </form>
 
+        @if ($conflictingDates !== [])
+            <div class="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100" role="status">
+                <p class="font-medium">Datas conflitantes:</p>
+                <ul class="mt-2 list-inside list-disc space-y-1">
+                    @foreach ($conflictingDates as $conflict)
+                        <li wire:key="reservation-conflict-{{ $conflict['event_id'] }}">{{ $conflict['label'] }}</li>
+                    @endforeach
+                </ul>
+                @if ($availableDatesCount === 0)
+                    <p class="mt-3 font-medium">Todas as datas são conflitantes. Nenhuma reserva foi salva.</p>
+                @else
+                    <p class="mt-3">Nenhuma reserva foi salva. Você pode salvar apenas as datas sem conflito.</p>
+                @endif
+            </div>
+        @endif
+
         <x-slot:footer>
             <x-button text="Cancelar" flat wire:click="$set('reservationModal', false)" />
-            <x-button submit form="event-reservation-form" text="Salvar reserva" loading="saveReservation" />
+            @if ($conflictingDates !== [] && $availableDatesCount > 0 && $pendingReservationScope !== null)
+                <x-button text="Salvar datas não conflitantes" wire:click="saveNonConflictingReservations" loading="saveNonConflictingReservations" />
+            @endif
+            @if (! $isRecurring || $editingReservationId !== null)
+                <x-button submit form="event-reservation-form" text="Salvar reserva" loading="saveReservation" />
+            @else
+                <x-dropdown position="top-end">
+                    <x-slot:action>
+                        <x-button text="Salvar reserva" icon="tabler.chevron-down" position="right" x-on:click="show = !show" />
+                    </x-slot:action>
+                    <x-dropdown.items text="Esta ocorrência" type="button" wire:click="saveReservation" />
+                    <x-dropdown.items text="Todas as ocorrências" type="button" wire:click="saveReservationAll" />
+                    <x-dropdown.items text="Todas a partir desta" type="button" wire:click="saveReservationFollowing" />
+                </x-dropdown>
+            @endif
+        </x-slot:footer>
+    </x-modal>
+
+    <x-modal id="reservation-scope-modal" wire="reservationScopeModal"
+             :title="$reservationScopeAction === 'primary' ? 'Definir como principal' : 'Remover ambiente'"
+             size="md" center>
+        <p class="text-sm text-gray-600 dark:text-gray-300">Escolha em quais ocorrências deseja {{ $reservationScopeAction === 'primary' ? 'definir este ambiente como principal' : 'remover este ambiente' }}.</p>
+
+        <x-slot:footer unwrapped>
+            <div class="grid w-full gap-2 sm:grid-cols-2">
+                <x-button text="Desta ocorrência" wire:click="applyReservationScope('single')" loading="applyReservationScope" outline block />
+                <x-button text="De todas as ocorrências" wire:click="applyReservationScope('all')" loading="applyReservationScope" outline block />
+                <x-button text="Desta em diante" wire:click="applyReservationScope('following')" loading="applyReservationScope" outline block />
+                <x-button text="Cancelar" flat wire:click="$set('reservationScopeModal', false)" block />
+            </div>
         </x-slot:footer>
     </x-modal>
 </div>
